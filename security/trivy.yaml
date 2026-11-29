@@ -1,0 +1,7 @@
+severity:
+  - HIGH
+  - CRITICAL
+scan:
+  scanners:
+    - vuln
+exit-code: 1

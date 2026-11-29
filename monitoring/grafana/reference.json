@@ -1,0 +1,102 @@
+{
+  "uid": "cloud-devops",
+  "title": "Reference service",
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "15s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Healthy scrape targets",
+      "id": 1,
+      "gridPos": {
+        "w": 8,
+        "h": 5,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "reference-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(up{job=\"reference\"}) or vector(0)",
+          "legendFormat": "{{route}} {{code}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Requests per second",
+      "id": 2,
+      "gridPos": {
+        "w": 8,
+        "h": 5,
+        "x": 8,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "reference-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_requests_total{route=\"/\"}[2m])) or vector(0)",
+          "legendFormat": "{{route}} {{code}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Health probe failures in 5 minutes",
+      "id": 3,
+      "gridPos": {
+        "w": 8,
+        "h": 5,
+        "x": 16,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "reference-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(http_requests_total{route=\"/health\",code=\"503\"}[5m])) or vector(0)",
+          "legendFormat": "{{route}} {{code}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Requests per second by route and status",
+      "id": 4,
+      "gridPos": {
+        "w": 24,
+        "h": 10,
+        "x": 0,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "reference-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route, code) (rate(http_requests_total[2m]))",
+          "legendFormat": "{{route}} {{code}}"
+        }
+      ]
+    }
+  ]
+}

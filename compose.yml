@@ -1,0 +1,53 @@
+services:
+  backend:
+    build: ./backend
+    read_only: true
+    environment:
+      PORT: "8081"
+      DB_PATH: /data/backend.db
+      REVISION: ${REVISION:-local}
+    volumes:
+      - backend_data:/data
+    ports: ["127.0.0.1:${BACKEND_PORT:-8082}:8081"]
+  reference:
+    build: ./frontend
+    read_only: true
+    depends_on:
+      - backend
+    environment:
+      BACKEND_URL: http://backend:8081
+    ports: ["127.0.0.1:${REFERENCE_PORT:-8081}:8080"]
+    networks:
+      default:
+        aliases: [reference-targets]
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports: ["127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"]
+  grafana:
+    image: grafana/grafana:12.1.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/reference.json
+    volumes:
+      - ./monitoring/grafana/datasource.yml:/etc/grafana/provisioning/datasources/default.yml:ro
+      - ./monitoring/grafana/provider.yml:/etc/grafana/provisioning/dashboards/default.yml:ro
+      - ./monitoring/grafana/reference.json:/var/lib/grafana/dashboards/reference.json:ro
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+volumes:
+  prometheus:
+  backend_data:

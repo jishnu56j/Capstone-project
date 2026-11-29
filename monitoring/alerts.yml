@@ -1,0 +1,19 @@
+groups:
+  - name: reference
+    rules:
+      - alert: ReferenceUnavailable
+        expr: (sum(up{job="reference"}) or vector(0)) == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: No reference service targets can be scraped
+      - alert: ReferenceHighErrorRate
+        expr: |
+          (sum(rate(http_requests_total{code=~"5.."}[2m])) or vector(0))
+          / clamp_min(sum(rate(http_requests_total[2m])), 0.01) > 0.05
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than five percent of requests returned a server error

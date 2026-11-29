@@ -1,0 +1,5 @@
+region                   = "ap-south-1"
+environment              = "staging"
+github_repository        = "OWNER/REPOSITORY"
+github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+kubernetes_version       = "REPLACE_WITH_SUPPORTED_VERSION"

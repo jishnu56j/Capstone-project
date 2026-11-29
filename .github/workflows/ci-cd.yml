@@ -1,0 +1,112 @@
+name: CI and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.13.5"
+      - name: Validate infrastructure
+        run: |
+          for directory in infra/bootstrap infra/terraform; do
+            terraform -chdir="$directory" init -backend=false -input=false
+            terraform -chdir="$directory" validate
+          done
+      - name: Test and check source
+        run: |
+          python -m pip install ruff==0.11.13
+          python -m ruff check frontend backend tests
+          python -m compileall -q frontend backend
+          python -m unittest discover -s backend -v
+          python -m unittest discover -s frontend -v
+          bash -n deploy/rollback-check.sh
+          bash tests/rollback.sh
+      - name: Gate secrets in Git history
+        run: |
+          docker run --rm -v "$PWD:/src:ro" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact \
+            --config /src/security/gitleaks.toml --log-opts="--all" /src
+      - name: Build image
+        run: |
+          timestamp="$(git show -s --format=%ct HEAD)"
+          docker build --pull --platform linux/amd64 --build-arg REVISION="$GITHUB_SHA" \
+            --build-arg SOURCE_DATE_EPOCH="$timestamp" \
+            -t "backend:sha-$GITHUB_SHA" backend
+          docker build --pull --platform linux/amd64 --build-arg REVISION="$GITHUB_SHA" \
+            --build-arg SOURCE_DATE_EPOCH="$timestamp" \
+            -t "reference:sha-$GITHUB_SHA" frontend
+          docker save "reference:sha-$GITHUB_SHA" -o "$RUNNER_TEMP/image.tar"
+      - name: Verify container health and UID
+        run: |
+          test "$(docker image inspect -f '{{.Config.User}}' "backend:sha-$GITHUB_SHA")" = '1001:1001'
+          test "$(docker image inspect -f '{{.Config.User}}' "reference:sha-$GITHUB_SHA")" = '1001:1001'
+          docker network create ci-net
+          docker run -d --name backend --network ci-net --read-only "backend:sha-$GITHUB_SHA"
+          docker run -d --name reference --network ci-net --read-only -e BACKEND_URL=http://backend:8081 -p 127.0.0.1:8080:8080 "reference:sha-$GITHUB_SHA"
+          trap 'docker rm -f reference backend >/dev/null; docker network rm ci-net >/dev/null' EXIT
+          curl --fail --silent --show-error --retry 8 --retry-connrefused http://127.0.0.1:8080/health |
+            jq -e --arg sha "$GITHUB_SHA" '.status == "ready" and .revision == $sha'
+      - uses: actions/cache@v4
+        with:
+          path: .trivy-cache
+          key: trivy-0.76.2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: trivy-0.76.2-${{ runner.os }}-
+      - name: Scan image and generate CycloneDX 1.5 inventory
+        run: bash security/scan.sh "$RUNNER_TEMP/image.tar"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && vars.ENABLE_CLOUD_DEPLOY == 'true'
+        with:
+          name: release-image
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/image.tar
+            evidence/sbom.cdx.json
+          retention-days: 7
+
+  staging:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_CLOUD_DEPLOY == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: staging
+
+  production:
+    needs: staging
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: production

@@ -1,0 +1,4 @@
+title = "Cloud DevOps secret gate"
+
+[extend]
+useDefault = true

@@ -1,0 +1,73 @@
+name: Publish and roll out
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ inputs.target }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      CLUSTER_NAME: ${{ vars.CLUSTER_NAME }}
+      REPOSITORY_URL: ${{ vars.REPOSITORY_URL }}
+      KUBECTL_VERSION: ${{ vars.KUBECTL_VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-image
+          path: release
+      - uses: oras-project/setup-oras@v1
+        with:
+          version: "1.2.3"
+      - name: Install verified kubectl
+        run: |
+          [[ "$KUBECTL_VERSION" =~ ^v1\.[0-9]+\.[0-9]+$ ]]
+          release_url="https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64"
+          curl --fail --silent --show-error --location "$release_url/kubectl" -o kubectl
+          curl --fail --silent --show-error --location "$release_url/kubectl.sha256" -o kubectl.sha256
+          echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+          sudo install kubectl /usr/local/bin/kubectl
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+      - name: Publish immutable image, attach SBOM and roll out
+        run: |
+          docker load -i "$(find release -type f -name image.tar -print -quit)"
+          sbom="$(find release -type f -name sbom.cdx.json -print -quit)"
+          registry="${REPOSITORY_URL%%/*}"
+          repository="${REPOSITORY_URL#*/}"
+          tag="sha-$GITHUB_SHA"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          if aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" > existing.json 2> ecr-error.log; then
+            digest="$(jq -er '.imageDetails[0].imageDigest' existing.json)"
+            docker pull "$REPOSITORY_URL@$digest"
+            test "$(docker image inspect -f '{{.Id}}' "$REPOSITORY_URL@$digest")" = \
+                 "$(docker image inspect -f '{{.Id}}' "reference:$tag")"
+          else
+            if ! grep -q 'ImageNotFoundException' ecr-error.log; then
+              cat ecr-error.log >&2
+              exit 1
+            fi
+            docker tag "reference:$tag" "$REPOSITORY_URL:$tag"
+            docker push "$REPOSITORY_URL:$tag"
+            digest="$(aws ecr describe-images --repository-name "$repository" \
+              --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          fi
+          image="$REPOSITORY_URL@$digest"
+          (
+            cd "$(dirname "$sbom")"
+            oras attach --artifact-type application/vnd.cyclonedx+json "$image" \
+              sbom.cdx.json:application/vnd.cyclonedx+json
+          )
+          printf '### Release\n\n- Image digest **%s**\n- Commit **%s**\n' "$digest" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          aws eks update-kubeconfig --name "$CLUSTER_NAME"
+          bash deploy/rollback-check.sh pipeline "$image"
