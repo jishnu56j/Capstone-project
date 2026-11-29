@@ -1,4 +1,5 @@
 """Standalone backend REST API, SQLite persistence, health, and OpenMetrics server."""
+import hmac
 import json
 import os
 import time
@@ -15,6 +16,7 @@ class BackendServer(ThreadingHTTPServer):
     def __init__(self, address, revision="local", ready=True, db_path=":memory:"):
         self.revision = revision
         self.ready = ready
+        self.api_token = os.getenv("API_TOKEN", "")
         self.started_at = time.monotonic()
         self.counts = {}
         self.metrics_lock = Lock()
@@ -46,6 +48,9 @@ class BackendHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+
+        if path != "/health" and not self._authorize_request():
+            return
 
         if path == "/metrics":
             self._handle_metrics()
@@ -106,6 +111,9 @@ class BackendHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
 
+        if not self._authorize_request():
+            return
+
         if path == "/internal/telemetry":
             payload, err = self._read_json_body()
             if err:
@@ -160,6 +168,8 @@ class BackendHandler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         path = urlsplit(self.path).path
+        if not self._authorize_request():
+            return
         event_id = self._parse_event_action(path, suffix="")
         if event_id is not None:
             event = self.server.store.resolve_event(event_id)
@@ -172,6 +182,8 @@ class BackendHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = urlsplit(self.path).path
+        if not self._authorize_request():
+            return
         event_id = self._parse_event_action(path, suffix="")
         if event_id is not None:
             deleted = self.server.store.delete_event(event_id)
@@ -181,6 +193,17 @@ class BackendHandler(BaseHTTPRequestHandler):
             self._send_tracked_json("/api/events", 200, {"deleted": event_id})
             return
         self._send_tracked_json("unmatched", 404, {"error": "not found"})
+
+    def _authorize_request(self):
+        token = self.server.api_token
+        if not token:
+            return True
+        expected = f"Bearer {token}".encode("utf-8")
+        supplied = self.headers.get("Authorization", "").encode("utf-8")
+        if hmac.compare_digest(supplied, expected):
+            return True
+        self._send_json(401, {"error": "unauthorized"})
+        return False
 
     def _parse_event_action(self, path, suffix):
         prefix = "/api/events/"

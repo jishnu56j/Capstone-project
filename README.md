@@ -68,6 +68,34 @@ bash tests/rollback.sh
 kubectl kustomize monitoring
 ```
 
+## Deploy the UI to Vercel
+
+Vercel hosts the static UI and a small server-side API proxy. The backend remains a separate Docker service on Render; the Vercel browser never receives its API token. Prometheus, Grafana, and Alertmanager are not deployed by this Vercel setup.
+
+1. In Render, create a Docker web service from this repository with root directory `backend` and health check path `/health`. Attach a persistent disk at `/data` (1 GB is sufficient for the demo) and set:
+   - `DB_PATH=/data/backend.db`
+   - `API_TOKEN` to a newly generated, private random value
+
+   Select a Render plan that supports persistent disks; this may incur a charge. Render supplies the `PORT` variable. Wait for the service to become healthy and copy its HTTPS origin, for example `https://your-service.onrender.com`.
+
+2. In Vercel, import the same GitHub repository and set the root directory to `frontend` and framework preset to **Other**. The build command and output directory are defined in `frontend/vercel.json`. Set these environment variables for the deployment:
+   - `BACKEND_API_URL` to the Render HTTPS origin
+   - `BACKEND_API_TOKEN` to the exact same private value as Render's `API_TOKEN`
+
+   Redeploy after setting the variables. Vercel routes `/api/*` through its server-side function, which authenticates requests to Render.
+
+3. Open the Vercel deployment URL and verify the backend status and event list. `/health` and `/metrics` are also proxied through Vercel. Keep the token in the provider dashboards only; never commit it to Git.
+
+Generate a token locally in PowerShell, then copy the output into both providers:
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+$rng.Dispose()
+```
+
 ## Set up GitHub and AWS
 
 Cloud setup creates billable resources, including two EKS control planes and four EC2 nodes when both environments are running. The commands below use Bash, Terraform 1.10+, AWS CLI v2, kubectl, and AWS credentials with permissions to provision the named resources. Run cloud commands from the project root.

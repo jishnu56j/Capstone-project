@@ -24,16 +24,16 @@ class BackendServerTest(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         return srv
 
-    def request(self, method, path, body=None, server=None):
+    def request(self, method, path, body=None, server=None, headers=None):
         target = server or self.server
         conn = HTTPConnection(*target.server_address, timeout=2)
         try:
-            headers = {}
+            request_headers = dict(headers or {})
             payload = None
             if body is not None:
                 payload = json.dumps(body).encode("utf-8")
-                headers["Content-Type"] = "application/json"
-            conn.request(method, path, body=payload, headers=headers)
+                request_headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=payload, headers=request_headers)
             resp = conn.getresponse()
             return resp.status, resp.getheader("Content-Type"), resp.read().decode("utf-8")
         finally:
@@ -52,6 +52,30 @@ class BackendServerTest(unittest.TestCase):
         code, _, body = self.request("GET", "/health")
         self.assertEqual(code, 503)
         self.assertEqual(json.loads(body)["status"], "unready")
+
+    def test_api_token_protects_backend_routes(self):
+        self.server.api_token = "test-token"
+
+        code, _, body = self.request("GET", "/api/status")
+        self.assertEqual(code, 401)
+        self.assertEqual(json.loads(body)["error"], "unauthorized")
+
+        code, _, body = self.request("POST", "/api/events", {"title": "Blocked"})
+        self.assertEqual(code, 401)
+        self.assertEqual(json.loads(body)["error"], "unauthorized")
+
+        code, _, body = self.request("GET", "/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["status"], "ready")
+
+        code, _, body = self.request(
+            "POST",
+            "/api/events",
+            {"title": "Allowed"},
+            headers={"Authorization": "Bearer test-token"},
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(json.loads(body)["event"]["title"], "Allowed")
 
     def test_events_crud_and_persistence(self):
         code, _, body = self.request(

@@ -211,7 +211,7 @@ async function loadState() {
   } catch (err) {
     statusEl.textContent = "unreachable";
     statusEl.className = "value unready";
-    showError("Backend service is unreachable. Start the backend container to restore API & persistence.");
+    showError("Backend API is unreachable. Check that the backend service is running.");
   }
 }
 
